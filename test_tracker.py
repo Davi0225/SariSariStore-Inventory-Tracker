@@ -6,6 +6,7 @@ import builtins
 import contextlib
 import io
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -95,34 +96,44 @@ check("T06", "Boundary: low-stock limit of 5", "stock 5 and stock 6",
 # T07 - missing file
 def t07():
     with tempfile.TemporaryDirectory() as folder:
-        return storage.load_products(os.path.join(folder, "nothing.txt"))
-check("T07", "Missing products file", "load_products() with no file",
+        return storage.load_products(os.path.join(folder, "nothing.db"))
+check("T07", "No database yet starts empty", "load_products() with no database file",
       ({}, 0), t07)
 
 
 # T08 - save then load gives the same data
 def t08():
     with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, "products.txt")
+        path = os.path.join(folder, "store.db")
         original = {"Skyflakes": {"price": 8.5, "stock": 20},
                     "Coke": {"price": 15.0, "stock": 6}}
         storage.save_products(original, path)
         loaded, skipped = storage.load_products(path)
         return loaded == original, skipped
-check("T08", "Save then load keeps the records", "save_products then load_products",
+check("T08", "Save then load keeps the records in the database", "save_products then load_products",
       (True, 0), t08)
 
 
-# T09 - malformed line in the middle of the file (the real bug from debugging)
+# T09 - the database itself rejects invalid data and duplicate names
 def t09():
     with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, "products.txt")
-        with open(path, "w") as file:
-            file.write("Skyflakes|8.5|20\nCoke|abc|6\nPiattos|12.0|10\nLucky Me|14.0|8\n")
-        loaded, skipped = storage.load_products(path)
-        return sorted(loaded), skipped
-check("T09", "Bad line in the middle of the file", "4 lines, line 2 has price 'abc'",
-      (["Lucky Me", "Piattos", "Skyflakes"], 1), t09)
+        path = os.path.join(folder, "store.db")
+        storage.save_products({"Coke": {"price": 15.0, "stock": 6}}, path)
+        conn = sqlite3.connect(path)
+        outcomes = []
+        for sql in ("INSERT INTO products (name, price, stock) VALUES ('Pen', -5, 10)",
+                    "INSERT INTO products (name, price, stock) VALUES ('COKE', 15, 6)"):
+            try:
+                conn.execute(sql)
+                outcomes.append("accepted")
+            except sqlite3.IntegrityError:
+                outcomes.append("rejected")
+        count = conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+        conn.close()
+        return outcomes, count
+check("T09", "Database rejects bad data and duplicate names",
+      "INSERT price -5, then INSERT 'COKE' when 'Coke' exists",
+      (["rejected", "rejected"], 1), t09)
 
 
 # T10 - daily summary
@@ -172,6 +183,19 @@ def t13():
 check("T13", "Records persist after closing and reopening",
       "run 1: add Coke 15.00 x6, sell 2; run 2: view products",
       ["Coke", "15.00", "4"], t13)
+
+
+# T14 - sales are saved in the database and read back with the product name
+def t14():
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "store.db")
+        storage.save_products({"Coke": {"price": 15.0, "stock": 3}}, path)
+        sale = {"date": "2026-11-13", "name": "Coke", "qty": 3, "total": 45.0}
+        storage.append_sale(sale, path)
+        loaded, skipped = storage.load_sales(path)
+        return loaded == [sale], skipped
+check("T14", "Sales are saved and loaded", "append_sale then load_sales",
+      (True, 0), t14)
 
 
 # ---- print the results as a Markdown table ----
